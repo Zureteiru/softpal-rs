@@ -1,6 +1,6 @@
-#[cfg(any(feature="nfs", feature="smb"))]
+#[cfg(any(feature="nfs", feature="smb", feature = "host-storage"))]
 use game_network::fs as native_fs;
-#[cfg(not(any(feature="nfs", feature="smb")))]
+#[cfg(not(any(feature="nfs", feature="smb", feature = "host-storage")))]
 use std::fs as native_fs;
 
 use std::path::Path;
@@ -133,7 +133,7 @@ pub use wasm::{file_len, is_file, read_all, read_range};
 
 /// Local user data for network mounts; ordinary local games keep their save path.
 pub fn save_directory(root:&Path)->std::path::PathBuf {
-    #[cfg(any(feature="nfs", feature="smb"))]
+    #[cfg(any(feature="nfs", feature="smb", feature = "host-storage"))]
     if let Ok(Some(user)) = game_network::fs::user_root(root) { return user; }
     root.join("save")
 }

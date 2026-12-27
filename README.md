@@ -1,5 +1,8 @@
 # sena-rs
 
+[Embed the engine](crates/pal-vm/EMBEDDING.md)
+
+
 <img src="./assets/icon.png" alt="icon" align="left" width="100" style="margin-right: 10px;" />
 
 Rust cross-platform implementation of the SoftPAL engine.

@@ -7,6 +7,17 @@ use std::sync::{Arc, Mutex};
 pub struct AudioSink(Arc<Mutex<Option<Renderer>>>);
 
 impl AudioSink {
+    /// Pull stereo float pairs directly into the host mixer at 48 kHz.
+    pub fn render_stereo(&self, output: &mut [[f32; 2]]) {
+        output.fill([0.0; 2]);
+        let Ok(mut slot) = self.0.lock() else { return };
+        let Some(renderer) = slot.as_mut() else { return };
+        if !output.is_empty() {
+            renderer.on_start_processing();
+            renderer.process(output.as_flattened_mut(), 2);
+        }
+    }
+
     pub fn render_i16(&self, output: &mut [i16]) {
         output.fill(0);
         let Ok(mut slot) = self.0.lock() else {
@@ -80,6 +91,9 @@ mod tests {
         let mut out = [0i16; 1024];
         sink.render_i16(&mut out);
         assert!(out.chunks_exact(2).any(|s| s[0] > 1000 && s[1] < -1000));
+        let mut stereo = [[0.0; 2]; 768];
+        sink.render_stereo(&mut stereo);
+        assert!(stereo.iter().any(|p| p[0] > 0.1 && p[1] < -0.2));
         other.render_i16(&mut out);
         assert!(out.iter().all(|&s| s == 0));
         drop(manager);

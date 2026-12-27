@@ -9,6 +9,9 @@ pub mod animation;
 pub mod app;
 pub mod assets;
 pub mod audio;
+/// Host resource provider types. No network protocol needs to be enabled.
+#[cfg(feature = "host-storage")]
+pub use game_network as storage;
 pub mod config;
 pub mod debug;
 pub mod effect;
@@ -23,8 +26,10 @@ pub mod list;
 pub mod memory;
 pub mod msprite;
 pub mod platform_time;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "host-gpu")]
 pub mod renderer;
+#[cfg(feature = "host-gpu")]
+pub use renderer::wgpu_backend::WgpuBackend as HostRenderer;
 pub mod runtime;
 mod save_format;
 pub mod scene;

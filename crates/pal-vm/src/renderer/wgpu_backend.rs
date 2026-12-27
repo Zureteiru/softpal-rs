@@ -6,10 +6,13 @@
 //! sprite, mirroring the software compositor's source-over blending.
 
 use std::collections::HashMap;
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
 
 use wgpu::util::DeviceExt;
+#[cfg(feature = "desktop")]
 use winit::dpi::PhysicalSize;
+#[cfg(feature = "desktop")]
 use winit::window::Window;
 
 use crate::scene::{DrawCommand, FrameScene, SceneTexture, SceneTextureId, SpriteCrossfade, SpriteDraw};
@@ -277,7 +280,7 @@ struct DrawSpan {
 }
 
 pub struct WgpuBackend {
-    surface: wgpu::Surface<'static>,
+    surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -297,6 +300,7 @@ pub struct WgpuBackend {
 }
 
 impl WgpuBackend {
+    #[cfg(feature = "desktop")]
     pub async fn new(window: Arc<Window>, size: PhysicalSize<u32>) -> anyhow::Result<Self> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(window.clone())));
@@ -307,6 +311,7 @@ impl WgpuBackend {
     /// The caller must keep this CAMetalLayer attached and alive for the
     /// lifetime of the renderer.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(feature = "desktop")]
     pub(crate) async unsafe fn from_metal_layer(
         layer: *mut std::ffi::c_void,
         size: PhysicalSize<u32>,
@@ -320,6 +325,7 @@ impl WgpuBackend {
         Self::from_surface(instance, surface, size, true).await
     }
 
+    #[cfg(feature = "desktop")]
     async fn from_surface(
         instance: wgpu::Instance,
         surface: wgpu::Surface<'static>,
@@ -373,6 +379,36 @@ impl WgpuBackend {
         };
         surface.configure(&device, &config);
 
+        log::info!(
+            "wgpu renderer initialized: adapter={:?} format={format:?} size={}x{}",
+            adapter.get_info().name,
+            config.width,
+            config.height
+        );
+        Self::build(Some(surface), device, queue, config, filter_scaled_sprites)
+    }
+
+    /// Use the native shader and texture cache with a host-owned device.
+    pub fn for_host(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat,
+                    filter_scaled_sprites: bool) -> anyhow::Result<Self> {
+        let config = wgpu::SurfaceConfiguration {
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: 1,
+            height: 1,
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: vec![],
+        };
+        Self::build(None, device.clone(), queue.clone(), config, filter_scaled_sprites)
+    }
+
+    fn build(surface: Option<wgpu::Surface<'static>>, device: wgpu::Device,
+             queue: wgpu::Queue, config: wgpu::SurfaceConfiguration,
+             filter_scaled_sprites: bool) -> anyhow::Result<Self> {
+        let format = config.format;
         let sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("pal nearest sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -542,12 +578,6 @@ impl WgpuBackend {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        log::info!(
-            "wgpu renderer initialized: adapter={:?} format={format:?} size={}x{}",
-            adapter.get_info().name,
-            config.width,
-            config.height
-        );
         Ok(Self {
             surface,
             device,
@@ -591,6 +621,7 @@ impl WgpuBackend {
         })
     }
 
+    #[cfg(feature = "desktop")]
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -599,11 +630,12 @@ impl WgpuBackend {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        if let Some(surface) = &self.surface { surface.configure(&self.device, &self.config); }
     }
 
+    #[cfg(feature = "desktop")]
     fn reconfigure(&mut self) {
-        self.surface.configure(&self.device, &self.config);
+        if let Some(surface) = &self.surface { surface.configure(&self.device, &self.config); }
     }
 
     fn sync_textures(&mut self, scene: &FrameScene) {
@@ -696,19 +728,58 @@ impl WgpuBackend {
         })
     }
 
+    #[cfg(feature = "desktop")]
     pub fn render(
         &mut self,
         scene: &FrameScene,
         fallback_clear: wgpu::Color,
     ) -> anyhow::Result<RenderOutcome> {
+        let frame = match self.surface.as_ref().ok_or_else(|| anyhow::anyhow!("use render_to with a host renderer"))?.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                self.reconfigure();
+                return Ok(RenderOutcome::Reconfigured);
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return Ok(RenderOutcome::Skipped);
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                anyhow::bail!("surface validation error while acquiring the next frame");
+            }
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("pal frame encoder"),
+            });
+        self.render_to(scene, fallback_clear, &view, [self.config.width, self.config.height], &mut encoder)?;
+        self.queue.submit([encoder.finish()]);
+        self.queue.present(frame);
+        Ok(RenderOutcome::Rendered)
+    }
+
+    /// Encode one scene into a matching single-sample view. Submit the encoder
+    /// before reusing this renderer so its dynamic buffers remain valid.
+    pub fn render_to(
+        &mut self,
+        scene: &FrameScene,
+        fallback_clear: wgpu::Color,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> anyhow::Result<()> {
         let resolved = crate::scene::resolve_raster_stage(scene);
         let scene = resolved.as_ref();
         self.sync_textures(scene);
         let scale = [
-            self.config.width as f32 / scene.logical_width.max(1) as f32,
-            self.config.height as f32 / scene.logical_height.max(1) as f32,
+            size[0] as f32 / scene.logical_width.max(1) as f32,
+            size[1] as f32 / scene.logical_height.max(1) as f32,
         ];
-        let surface_size = [self.config.width, self.config.height];
+        let surface_size = [size[0], size[1]];
         let mut vertices: Vec<SpriteVertex> = Vec::with_capacity(scene.commands.len() * 6);
         let mut spans: Vec<DrawSpan> = Vec::with_capacity(scene.commands.len());
         let mut crossfades = Vec::with_capacity(scene.sprite_crossfades.len());
@@ -780,34 +851,12 @@ impl WgpuBackend {
                 })
             })
             .collect();
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.reconfigure();
-                return Ok(RenderOutcome::Reconfigured);
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(RenderOutcome::Skipped);
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                anyhow::bail!("surface validation error while acquiring the next frame");
-            }
-        };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
         let clear = scene_clear_color(scene, fallback_clear);
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("pal frame encoder"),
-            });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("pal frame pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -856,9 +905,7 @@ impl WgpuBackend {
                 pass.draw(span.first_vertex..span.first_vertex + 6, 0..1);
             }
         }
-        self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
-        Ok(RenderOutcome::Rendered)
+        Ok(())
     }
 
     fn prepare_crossfade(

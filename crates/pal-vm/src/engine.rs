@@ -76,19 +76,19 @@ pub struct Engine {
     pal_debug: bool,
     last_scene: Option<FrameScene>,
     scene_transition: Option<SceneTransition>,
-    #[cfg(any(feature="nfs", feature="smb"))]
+    #[cfg(any(feature="nfs", feature="smb", feature = "host-storage"))]
     network_mount: Option<game_network::fs::Mount>,
 }
 
 impl Engine {
     /// Read network resources in place; all user data remains under `user_root`.
     /// The owner must call this on its bootstrap/resource worker.
-    #[cfg(any(feature="nfs", feature="smb"))]
+    #[cfg(any(feature="nfs", feature="smb", feature = "host-storage"))]
     pub fn new_network(config:EngineConfig,url:&str,user_root:&std::path::Path)->anyhow::Result<Self> {
         Self::new_with_resources(config, game_network::Directory::connect(url)?,user_root)
     }
-    /// Use a host's existing read-only capability, without reconnecting.
-    #[cfg(any(feature="nfs",feature="smb"))]
+    /// Mount a host resource provider with a private local save directory.
+    #[cfg(any(feature="nfs",feature="smb", feature = "host-storage"))]
     pub fn new_with_resources(mut config:EngineConfig, source:game_network::Directory,user_root:&std::path::Path)->anyhow::Result<Self> {
         let mount=game_network::fs::Mount::from_directory(source,user_root)?;
         config.game_root=Some(mount.path().to_owned());
@@ -111,7 +111,7 @@ impl Engine {
     }
 
     pub fn new(config: EngineConfig) -> anyhow::Result<Self> {
-        #[cfg(any(feature="nfs",feature="smb"))]
+        #[cfg(any(feature="nfs",feature="smb", feature = "host-storage"))]
         if game_network::fs::is_remote(config.game_root.as_deref().unwrap_or(std::path::Path::new(""))) {
             game_network::fs::user_root(config.game_root.as_deref().unwrap_or(std::path::Path::new("")))?.ok_or_else(||anyhow::anyhow!("network runtime requires an explicit local user root"))?;
         }
@@ -228,7 +228,7 @@ impl Engine {
         );
 
         let mut engine = Self {
-            #[cfg(any(feature="nfs", feature="smb"))]
+            #[cfg(any(feature="nfs", feature="smb", feature = "host-storage"))]
             network_mount: None,
             config,
             startup_config,
@@ -274,6 +274,13 @@ impl Engine {
 
     pub fn core_assets(&self) -> Option<&CoreAssets> {
         self.core_assets.as_ref()
+    }
+
+    /// Supply a fallback font from memory after boot and before the first step.
+    pub fn install_host_font(&mut self, bytes: Vec<u8>) -> anyhow::Result<()> {
+        let runtime = self.runtime.as_mut().ok_or_else(|| anyhow::anyhow!("no script runtime"))?;
+        anyhow::ensure!(runtime.install_host_font(bytes), "invalid host font");
+        Ok(())
     }
 
     /// Write the current parked ADV checkpoint for host-driven reproduction.

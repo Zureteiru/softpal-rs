@@ -1651,6 +1651,10 @@ impl ScriptRuntime {
         self.system_ini = Some(ini);
     }
 
+    pub(crate) fn install_host_font(&mut self, bytes: Vec<u8>) -> bool {
+        self.font_state.load_external_font(bytes)
+    }
+
     pub fn load_configured_font(
         &mut self,
         resource_manager: &mut ResourceManager,
@@ -17958,9 +17962,9 @@ fn game_font_faces(root: Option<&Path>, font_file: Option<&Path>) -> Vec<PathBuf
     let Some(root) = root else {
         return Vec::new();
     };
-    #[cfg(any(feature = "nfs", feature = "smb"))]
+    #[cfg(any(feature = "nfs", feature = "smb", feature = "host-storage"))]
     use game_network::fs as font_fs;
-    #[cfg(not(any(feature = "nfs", feature = "smb")))]
+    #[cfg(not(any(feature = "nfs", feature = "smb", feature = "host-storage")))]
     use std::fs as font_fs;
     let mut candidates: Vec<PathBuf> = font_fs::read_dir(root.join("fonts"))
         .map(|entries| {
