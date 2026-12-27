@@ -17,6 +17,7 @@ pub mod debug;
 pub mod effect;
 pub mod engine;
 pub mod event;
+#[cfg(feature = "ffi")]
 pub mod ffi;
 pub mod font;
 pub mod fx;

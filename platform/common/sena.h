@@ -74,7 +74,7 @@ const float *sena_host_scene_clear_color(void *handle);
  */
 const uint8_t *sena_host_scene_rasterize(void *handle);
 
-/* Available in builds using --no-default-features --features host-audio.
+/* Available in builds using --no-default-features --features host-audio,ffi.
  * A sink is owned by one audio consumer; stop that consumer before destroying it.
  * Engine teardown silences surviving sinks. Audio is 48000 Hz, signed 16-bit stereo.
  */

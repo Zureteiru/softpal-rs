@@ -34,8 +34,8 @@ rustup target add "$TGT_IOS" >/dev/null 2>&1 || true
 rustup target add "$TGT_SIM" >/dev/null 2>&1 || true
 
 echo "[ios-xcf] Building Rust static libs..."
-(cd "$ROOT_DIR" && cargo build --release -p "$SENA_CARGO_PKG" --lib --target "$TGT_IOS")
-(cd "$ROOT_DIR" && cargo build --release -p "$SENA_CARGO_PKG" --lib --target "$TGT_SIM")
+(cd "$ROOT_DIR" && cargo build --release -p "$SENA_CARGO_PKG" --lib --features ffi --target "$TGT_IOS")
+(cd "$ROOT_DIR" && cargo build --release -p "$SENA_CARGO_PKG" --lib --features ffi --target "$TGT_SIM")
 
 LIB_IOS_RUST_A="$ROOT_DIR/target/$TGT_IOS/release/lib${RUST_LIB_NAME}.a"
 LIB_SIM_RUST_A="$ROOT_DIR/target/$TGT_SIM/release/lib${RUST_LIB_NAME}.a"

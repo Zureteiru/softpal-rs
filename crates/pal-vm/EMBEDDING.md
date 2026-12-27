@@ -2,8 +2,15 @@
 
 ```toml
 [dependencies]
-pal-vm = { git = "https://github.com/xmoezzz/sena-rs", default-features = false, features = ["host-audio", "host-storage", "host-gpu"] }
+pal-vm = { git = "https://github.com/xmoezzz/softpal-rs", default-features = false, features = ["embedded"] }
 ```
+
+Keep default features disabled on every dependency path to this crate.
+Standalone launchers enable `ffi` for the C API. Cargo unifies features
+across dependencies, so enabling `ffi` anywhere in the same build also
+exports those symbols in the host. The Rust WMV and WMA decoders work
+without `ffi`. To build the standalone decoder C API, run
+`cargo build -p wmv-decoder --lib --features ffi`.
 
 Commit the host's `Cargo.lock`. Run `cargo update -p pal-vm` to
 advance this dependency and rerun the [host tests](tests/embedded.rs).

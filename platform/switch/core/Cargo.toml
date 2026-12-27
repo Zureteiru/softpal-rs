@@ -11,7 +11,7 @@ name = "sena_console"
 crate-type = ["staticlib"]
 
 [dependencies]
-pal-vm = { path = "../../../crates/pal-vm", default-features = false, features = ["host-audio"] }
+pal-vm = { path = "../../../crates/pal-vm", default-features = false, features = ["host-audio", "ffi"] }
 
 [profile.release]
 panic = "abort"

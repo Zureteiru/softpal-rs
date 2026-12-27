@@ -74,12 +74,13 @@ be checked separately from the preceding local validation.
 
 ## Core and host boundary
 
-`pal-vm` defaults to `desktop` and `device-audio`: the current winit/wgpu window
-host and CPAL audio. iOS, Android, macOS, Linux, and Windows retain that build
-configuration and their existing C ABI. `cli` enables the resource utilities.
+`pal-vm` defaults to `desktop` and `device-audio` for the winit/wgpu window
+and CPAL audio. The iOS, Android, and macOS packaging scripts also enable
+`ffi` for their C API. The Linux and Windows binaries use the Rust API.
+`cli` enables the resource utilities.
 
 Console wrappers depend on `pal-vm` with `default-features = false` and
-`features = ["host-audio"]`. This excludes winit, wgpu, softbuffer, and CPAL.
+`features = ["host-audio", "ffi"]`. This excludes winit, wgpu, softbuffer, and CPAL.
 The host steps the VM and maps native input through the same letterbox
 rectangle. Both consoles use the borrowed texture/draw scene ABI: Switch renders through
 deko3d, and Vita uses vita2d/GXM precompiled programs for ordinary draws. Both

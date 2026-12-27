@@ -22,7 +22,7 @@ command -v xcodebuild >/dev/null 2>&1 || { echo "ERROR: xcodebuild not found (in
 command -v xcodegen >/dev/null 2>&1 || { echo "ERROR: xcodegen not found. Install: brew install xcodegen"; exit 1; }
 
 echo "[macos] Building libsena.dylib ..."
-(cd "${ROOT_DIR}" && cargo build --release -p "${SENA_CARGO_PKG}" --lib)
+(cd "${ROOT_DIR}" && cargo build --release -p "${SENA_CARGO_PKG}" --lib --features ffi)
 
 DYLIB_PATH="${ROOT_DIR}/target/release/lib${RUST_LIB_NAME}.dylib"
 if [[ ! -f "${DYLIB_PATH}" ]]; then
