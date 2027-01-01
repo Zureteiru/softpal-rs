@@ -1410,7 +1410,7 @@ struct GameMessage {
 
 // Counts at the Game wrapper boundary. Registered signatures take priority.
 // Do not infer variadic format or action payloads from adjacent PUSH opcodes.
-fn skipped_ext_args(category: u16, index: u16, extended: bool) -> Option<usize> {
+fn skipped_ext_args(category: u16, index: u16) -> Option<usize> {
     Some(match (category, index) {
         (2, 7) => 5,
         (2, 35 | 47 | 50) => 3,
@@ -1443,21 +1443,18 @@ fn skipped_ext_args(category: u16, index: u16, extended: bool) -> Option<usize> 
         (15, 0 | 1 | 9) => 1,
         (15, 3 | 7 | 8) => 0,
         (16, 3 | 4) => 4,
-        (17, 33 | 34 | 36 | 44) => 1,
+        (17, 33 | 34 | 36) => 1,
         (17, 42) => 2,
         (18, 2 | 11 | 19 | 20 | 23..=26 | 41 | 54 | 64 | 65 | 74 | 78 | 87..=89
             | 93..=96 | 108 | 111 | 124 | 125 | 127) => 0,
         (18, 16 | 27 | 47 | 50 | 60 | 62 | 67 | 73 | 79 | 84 | 91 | 99 | 106 | 107
             | 146 | 148 | 163) => 1,
-        (18, 42 | 43 | 45 | 48 | 59 | 63 | 68 | 72 | 75 | 76 | 82 | 97 | 98 | 100
+        (18, 42 | 43 | 45 | 48 | 55 | 57 | 59 | 63 | 68 | 72 | 75 | 76 | 82 | 97 | 98 | 100
             | 109 | 120 | 152 | 161) => 2,
-        (18, 55 | 58 | 66 | 83 | 86 | 145) | (20, 14) => 3,
-        (18, 44 | 119) => 4,
-        (18, 22 | 131) => 7,
-        (18, 132) => 5,
-        (18, 61) => if extended { 9 } else { 5 },
-        (18, 46) if extended => 3,
-        (18, 57) if !extended => 5,
+        (18, 46 | 58 | 66 | 83 | 86 | 145) | (20, 14) => 3,
+        (18, 44 | 61 | 119 | 131 | 132) => 4,
+        (18, 22) => 7,
+        (18, 92) => 8,
         _ => return None,
     })
 }
@@ -4528,7 +4525,7 @@ impl ScriptRuntime {
                     ExtCallOutcome::Skip => {
                         let name_str = name.unwrap_or("?");
                         let cleanup_count = registered_sig.map(|sig| sig.pop_count)
-                            .or_else(|| skipped_ext_args(category, index, assets.extended_softpal))
+                            .or_else(|| skipped_ext_args(category, index))
                             .or_else(|| lookup_sig(category, index)
                             .map(|sig| sig.pop_count)
                             .or_else(|| observed_pop_count(category, index)));
@@ -10924,9 +10921,8 @@ impl ScriptRuntime {
         nls: Nls,
         sprites: Option<&mut SpriteSystem>,
     ) -> ExtCallOutcome {
-        let count = if assets.extended_softpal { 6 } else { 5 };
-        let args = self.pop_ext_args(count);
-        if args.len() < count {
+        let args = self.pop_ext_args(5);
+        if args.len() < 5 {
             return ExtCallOutcome::Block;
         }
         let slot = args[0];
@@ -19578,14 +19574,15 @@ mod tests {
             (10, 3, 4), (10, 6, 4), (10, 8, 5), (10, 10, 2), (10, 29, 2),
             (13, 10, 2), (13, 23, 2), (13, 25, 4), (13, 26, 1), (15, 0, 1),
             (15, 1, 1), (16, 3, 4), (16, 4, 4), (17, 33, 1), (17, 34, 1),
-            (18, 16, 1), (18, 17, 0), (18, 22, 7), (18, 27, 1), (20, 1, 1),
+            (18, 16, 1), (18, 17, 0), (18, 22, 7), (18, 27, 1), (18, 46, 3), (18, 55, 2), (18, 57, 2),
+            (18, 61, 4), (18, 92, 8), (18, 131, 4), (18, 132, 4), (20, 1, 1),
         ] {
             let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
             vm.stack.push(12345);
             vm.stack.extend(vec![1; count]);
             let result = vm.dispatch_extcall(category, index, &[], &assets, &points, None, None, None, None, None);
             if matches!(result, ExtCallOutcome::Skip) {
-                vm.pop_ext_args(skipped_ext_args(category, index, false).unwrap());
+                vm.pop_ext_args(skipped_ext_args(category, index).unwrap());
             }
             assert_eq!(vm.stack, [12345], "{category}:{index}");
         }
@@ -19593,7 +19590,7 @@ mod tests {
             assets.extended_softpal = extended;
             let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
             vm.stack = vec![12345];
-            vm.stack.extend(vec![0; if extended { 6 } else { 5 }]);
+            vm.stack.extend([0; 5]);
             vm.dispatch_extcall(3, 22, &[], &assets, &points, None, None, None, None, None);
             assert_eq!(vm.stack, [12345]);
         }
