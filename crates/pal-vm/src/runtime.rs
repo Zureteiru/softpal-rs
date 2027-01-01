@@ -1408,6 +1408,60 @@ struct GameMessage {
     param: i32,
 }
 
+// Counts at the Game wrapper boundary. Registered signatures take priority.
+// Do not infer variadic format or action payloads from adjacent PUSH opcodes.
+fn skipped_ext_args(category: u16, index: u16, extended: bool) -> Option<usize> {
+    Some(match (category, index) {
+        (2, 7) => 5,
+        (2, 35 | 47 | 50) => 3,
+        (2, 54..=56) => 1,
+        (3, 4 | 59 | 104) => 2,
+        (3, 33 | 42 | 43 | 45 | 69 | 81 | 110) => 1,
+        (3, 58) => 5,
+        (3, 62 | 64 | 80) => 3,
+        (3, 63) => 6,
+        (3, 67) => 11,
+        (3, 71) => 4,
+        (3, 79 | 100) => 7,
+        (3, 109) => 12,
+        (3, 111) => 0,
+        (4, 5 | 7) => 3,
+        (5, 9 | 12 | 13) => 1,
+        (5, 10 | 11) => 2,
+        (8, 27) => 11,
+        (8, 28 | 31 | 40) => 3,
+        (8, 30 | 32) => 2,
+        (9, 13) => 3,
+        (9, 59 | 62 | 63) | (10, 37) => 0,
+        (9, 61) => 2,
+        (10, 38 | 39) => 1,
+        (14, 13 | 15 | 24) => 3,
+        (14, 16 | 23) => 0,
+        (14, 21) => 1,
+        (14, 22) => 5,
+        (14, 25) => 4,
+        (15, 0 | 1 | 9) => 1,
+        (15, 3 | 7 | 8) => 0,
+        (16, 3 | 4) => 4,
+        (17, 33 | 34 | 36 | 44) => 1,
+        (17, 42) => 2,
+        (18, 2 | 11 | 19 | 20 | 23..=26 | 41 | 54 | 64 | 65 | 74 | 78 | 87..=89
+            | 93..=96 | 108 | 111 | 124 | 125 | 127) => 0,
+        (18, 16 | 27 | 47 | 50 | 60 | 62 | 67 | 73 | 79 | 84 | 91 | 99 | 106 | 107
+            | 146 | 148 | 163) => 1,
+        (18, 42 | 43 | 45 | 48 | 59 | 63 | 68 | 72 | 75 | 76 | 82 | 97 | 98 | 100
+            | 109 | 120 | 152 | 161) => 2,
+        (18, 55 | 58 | 66 | 83 | 86 | 145) | (20, 14) => 3,
+        (18, 44 | 119) => 4,
+        (18, 22 | 131) => 7,
+        (18, 132) => 5,
+        (18, 61) => if extended { 9 } else { 5 },
+        (18, 46) if extended => 3,
+        (18, 57) if !extended => 5,
+        _ => return None,
+    })
+}
+
 fn ext_args_source_order<const N: usize>(args: &[i32]) -> [i32; N] {
     let mut ordered = [0; N];
     for (dst, value) in args.iter().rev().take(N).enumerate() {
@@ -4473,7 +4527,9 @@ impl ScriptRuntime {
                     }
                     ExtCallOutcome::Skip => {
                         let name_str = name.unwrap_or("?");
-                        let cleanup_count = registered_sig.map(|sig| sig.pop_count).or_else(|| lookup_sig(category, index)
+                        let cleanup_count = registered_sig.map(|sig| sig.pop_count)
+                            .or_else(|| skipped_ext_args(category, index, assets.extended_softpal))
+                            .or_else(|| lookup_sig(category, index)
                             .map(|sig| sig.pop_count)
                             .or_else(|| observed_pop_count(category, index)));
                         if let Some(count) = cleanup_count {
@@ -5181,6 +5237,13 @@ impl ScriptRuntime {
             .map(|manager| manager.nls())
             .unwrap_or(Nls::ShiftJis);
 
+        // High indices overlap internal text and sprite aliases. They must
+        // reach skip cleanup without invoking the unrelated alias handler.
+        if matches!((category, index), (2, 50) | (3, 62..=64 | 67 | 100))
+            || (assets.extended_softpal && category == 2 && matches!(index, 54..=56))
+        {
+            return ExtCallOutcome::Skip;
+        }
         if category == 9 && index == 44 {
             let args = self.pop_ext_args(1);
             let Some(&profile) = args.first() else { return ExtCallOutcome::Block; };
@@ -5575,7 +5638,7 @@ impl ScriptRuntime {
                 13 => self.ext_process_checkpoint_set(),
                 14 => self.ext_update_access(assets, nls),
                 15 => self.ext_system_task_value(),
-                17 => self.ext_work_process_value(),
+                17 => ExtCallOutcome::Value(i32::from(self.work_process_attached)),
                 18 => self.ext_string_replace(assets, nls),
                 21 => self.ext_strlenf(assets, nls),
                 28 => self.ext_attach_work_process(),
@@ -5816,6 +5879,10 @@ impl ScriptRuntime {
                 );
                 ExtCallOutcome::Value(value)
             }
+            1 => match self.stack.pop() {
+                Some(value) => ExtCallOutcome::Value(value.wrapping_abs()),
+                None => ExtCallOutcome::Block,
+            },
             _ => ExtCallOutcome::Skip,
         }
     }
@@ -6184,7 +6251,7 @@ impl ScriptRuntime {
                 ExtCallOutcome::Value(1)
             }
             42 | 43 => {
-                self.pop_ext_args(1);
+                self.pop_ext_args(if index == 42 { 2 } else { 1 });
                 ExtCallOutcome::Value(0)
             }
             44 => {
@@ -6207,7 +6274,7 @@ impl ScriptRuntime {
                 ExtCallOutcome::Value(self.system_state.window_change_enabled())
             }
             48 => {
-                self.pop_ext_args(1);
+                self.pop_ext_args(3);
                 self.system_state.set_cursor_null(true);
                 ExtCallOutcome::Value(1)
             }
@@ -6253,7 +6320,7 @@ impl ScriptRuntime {
                 ExtCallOutcome::Value(1)
             }
             55 => {
-                self.pop_ext_args(0);
+                self.pop_ext_args(1);
                 ExtCallOutcome::Value(self.font_state.color().0 as i32)
             }
             _ => ExtCallOutcome::Skip,
@@ -6808,7 +6875,7 @@ impl ScriptRuntime {
         }
         let arity = match index {
             13 => 2,
-            42 => 3,
+            42 => 1,
             43 | 45 | 50 | 52 | 53 | 54 | 57 | 58 => 1,
             44 | 46 => 0,
             47 | 48 | 49 | 51 | 55 | 56 => 2,
@@ -7062,7 +7129,7 @@ impl ScriptRuntime {
                 ExtCallOutcome::Value(1)
             }
             3 | 6 | 21 | 29 => {
-                self.pop_ext_args(1);
+                self.pop_ext_args(match index { 3 | 6 => 4, 29 => 2, _ => 1 });
                 ExtCallOutcome::Value(1)
             }
             4 => {
@@ -7079,7 +7146,7 @@ impl ScriptRuntime {
                 ExtCallOutcome::Value(1)
             }
             8 => {
-                self.pop_ext_args(1);
+                self.pop_ext_args(5);
                 ExtCallOutcome::Value(0)
             }
             13 => self.ext_save_time_draw(resource_manager, sprites),
@@ -7129,7 +7196,7 @@ impl ScriptRuntime {
                 ExtCallOutcome::Value(self.save_state.last_result)
             }
             10 => {
-                self.pop_ext_args(1);
+                self.pop_ext_args(2);
                 ExtCallOutcome::Value(0)
             }
             15 => {
@@ -8162,7 +8229,7 @@ impl ScriptRuntime {
                 ExtCallOutcome::Value(1)
             }
             17 | 18 | 19 => {
-                self.pop_ext_args(1);
+                self.pop_ext_args(usize::from(index != 19));
                 ExtCallOutcome::Value(1)
             }
             20 => self.dispatch_history_get_text(assets, nls),
@@ -8819,7 +8886,7 @@ impl ScriptRuntime {
                 task_system,
                 false,
             ),
-            4 => self.ext_sp_set_pos_ex(sprites),
+            4 => ExtCallOutcome::Skip,
             5 => self.ext_sp_cls(sprites, task_system),
             13 => {
                 let args = self.pop_ext_args(3);
@@ -10857,8 +10924,9 @@ impl ScriptRuntime {
         nls: Nls,
         sprites: Option<&mut SpriteSystem>,
     ) -> ExtCallOutcome {
-        let args = self.pop_ext_args(5);
-        if args.len() < 5 {
+        let count = if assets.extended_softpal { 6 } else { 5 };
+        let args = self.pop_ext_args(count);
+        if args.len() < count {
             return ExtCallOutcome::Block;
         }
         let slot = args[0];
@@ -11522,26 +11590,6 @@ impl ScriptRuntime {
         };
         if let (Some(handle), Some(sprites)) = (self.game_sprites.get(&slot).copied(), sprites) {
             sprites.set_center_offset(handle, x, y);
-        }
-        ExtCallOutcome::Value(1)
-    }
-
-    fn ext_sp_set_pos_ex(&mut self, sprites: Option<&mut SpriteSystem>) -> ExtCallOutcome {
-        let args = self.pop_ext_args(4);
-        let (Some(slot), Some(x), Some(y), Some(z)) = (
-            args.first().copied(),
-            args.get(1).copied(),
-            args.get(2).copied(),
-            args.get(3).copied(),
-        ) else {
-            return ExtCallOutcome::Block;
-        };
-        log::debug!(
-            "[trace-sprite] sp_set_pos pc=0x{:08X} slot={slot} pos=({x},{y},{z})",
-            self.pc
-        );
-        if let (Some(handle), Some(sprites)) = (self.game_sprites.get(&slot).copied(), sprites) {
-            sprites.set_pos(handle, x, y, z);
         }
         ExtCallOutcome::Value(1)
     }
@@ -14946,21 +14994,6 @@ impl ScriptRuntime {
     fn ext_system_task_value(&mut self) -> ExtCallOutcome {
         self.pop_ext_args(0);
         ExtCallOutcome::Value(1)
-    }
-
-    /// Game category 18 index 17 (`sub_417AF0`) calls the native work-process
-    /// value helper and sets the script dirty flag.  The exact PAL helper still
-    /// needs deeper struct modeling; returning the supplied value preserves the
-    /// wrapper's comparison semantics instead of a silent fallback.
-    fn ext_work_process_value(&mut self) -> ExtCallOutcome {
-        let args = self.pop_ext_args(1);
-        if args.len() != 1 {
-            return ExtCallOutcome::Block;
-        }
-        self.work_process_attached = true;
-        let value = args[0];
-        log::debug!("[trace-system] work_process_value arg={value} -> {value}");
-        ExtCallOutcome::Value(value)
     }
 
     /// Game category 18 index 28 (`sub_417A50`) starts the native background
@@ -19486,12 +19519,12 @@ mod tests {
     fn text_n_and_text_cat_display_without_duplicating_explicit_history() {
         let (assets, points) = empty_core_assets(false);
         let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
-        let first = vm.store_dynamic_string("Hello".into());
+        let first = vm.store_dynamic_string("Hello!".into());
         let next = vm.store_dynamic_string(" world".into());
         for (index, body) in [(18, first), (19, next)] {
             vm.stack.extend([0, body, 0, 0]);
             vm.dispatch_extcall(2, index, &[], &assets, &points, None, None, None, None, None);
-            let expected = if index == 18 { "Hello" } else { "Hello world" };
+            let expected = if index == 18 { "Hello!" } else { "Hello! world" };
             assert_eq!(vm.adv_text_parts_for_render(&assets, Nls::ShiftJis).0, expected);
             assert!(vm.text_state.visible);
             assert!(vm.history_state.records.is_empty());
@@ -19532,6 +19565,47 @@ mod tests {
         vm.dispatch_extcall(13, 10, &[], &assets, &points, None, None, None, None, None);
         assert_eq!(vm.bgv_state.enabled[3], Some(false));
         assert_eq!(vm.bgv_state.enabled[2], None);
+    }
+
+    #[test]
+    fn fixed_extcalls_preserve_the_callers_stack() {
+        let (mut assets, points) = empty_core_assets(false);
+        for (category, index, count) in [
+            (2, 7, 5), (2, 16, 3), (2, 17, 3), (2, 18, 4), (2, 19, 4), (2, 20, 3),
+            (3, 4, 2), (3, 13, 3), (3, 32, 6), (3, 33, 1), (3, 38, 9), (3, 42, 1),
+            (3, 43, 1), (3, 45, 1), (4, 5, 3), (4, 7, 3), (5, 9, 1), (5, 10, 2),
+            (5, 11, 2), (5, 12, 1), (5, 13, 1), (9, 13, 3), (9, 42, 2), (9, 48, 3),
+            (10, 3, 4), (10, 6, 4), (10, 8, 5), (10, 10, 2), (10, 29, 2),
+            (13, 10, 2), (13, 23, 2), (13, 25, 4), (13, 26, 1), (15, 0, 1),
+            (15, 1, 1), (16, 3, 4), (16, 4, 4), (17, 33, 1), (17, 34, 1),
+            (18, 16, 1), (18, 17, 0), (18, 22, 7), (18, 27, 1), (20, 1, 1),
+        ] {
+            let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
+            vm.stack.push(12345);
+            vm.stack.extend(vec![1; count]);
+            let result = vm.dispatch_extcall(category, index, &[], &assets, &points, None, None, None, None, None);
+            if matches!(result, ExtCallOutcome::Skip) {
+                vm.pop_ext_args(skipped_ext_args(category, index, false).unwrap());
+            }
+            assert_eq!(vm.stack, [12345], "{category}:{index}");
+        }
+        for extended in [false, true] {
+            assets.extended_softpal = extended;
+            let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
+            vm.stack = vec![12345];
+            vm.stack.extend(vec![0; if extended { 6 } else { 5 }]);
+            vm.dispatch_extcall(3, 22, &[], &assets, &points, None, None, None, None, None);
+            assert_eq!(vm.stack, [12345]);
+        }
+    }
+
+    #[test]
+    fn absolute_value_uses_signed_word_semantics() {
+        let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
+        for n in [-42, i32::MIN] {
+            vm.stack.push(n);
+            assert!(matches!(vm.dispatch_random_ext(1), ExtCallOutcome::Value(v) if v == n.wrapping_abs()));
+        }
     }
 
     #[test]
