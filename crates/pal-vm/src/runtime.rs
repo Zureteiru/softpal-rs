@@ -6456,9 +6456,20 @@ impl ScriptRuntime {
                 log::debug!("[trace-text] text_set_icon_animation_time args={ordered:?}");
                 ExtCallOutcome::Value(1)
             }
-            15 | 16 | 17 => {
-                let args = self.pop_ext_args(4);
-                let ordered = ext_args_source_order::<4>(&args);
+            15..=19 => {
+                let count = if matches!(index, 16 | 17) { 3 } else { 4 };
+                let args = self.pop_ext_args(count);
+                if args.len() != count { return ExtCallOutcome::Block }
+                let mut ordered = if count == 3 {
+                    [0, args[2], args[1], args[0]]
+                } else {
+                    ext_args_source_order::<4>(&args)
+                };
+                if index == 19 {
+                    let mut body = self.resolve_script_string(self.text_body_value(), assets, nls).unwrap_or_default();
+                    body.push_str(&self.resolve_script_string(ordered[1], assets, nls).unwrap_or_default());
+                    ordered[1] = self.store_dynamic_string(body);
+                }
                 self.text_state.last_text_args = ordered;
                 self.text_state.last_text_value = ordered[1];
                 self.text_state.last_event_time_ms = self.pal_time_ms;
@@ -6472,7 +6483,9 @@ impl ScriptRuntime {
                 self.text_state.show_wait_mark = false;
                 self.text_state.visible = true;
                 self.text_state.dirty = true;
-                self.push_history_text_record(ordered, assets, nls);
+                if index <= 17 {
+                    self.push_history_text_record(ordered, assets, nls);
+                }
                 self.try_play_text_voice(ordered[3], false, assets, nls, resource_manager, audio);
                 let reveal_ms = self.text_state.reveal_duration_ms;
                 log::debug!(
@@ -6490,14 +6503,10 @@ impl ScriptRuntime {
                         .text_wait_request_after_submit(ordered[1], reveal_ms, assets, nls),
                 }
             }
-            18 | 19 => {
-                self.pop_ext_args(0);
-                self.text_state.last_event_time_ms = self.pal_time_ms;
-                ExtCallOutcome::Value(1)
-            }
             20 => {
-                let args = self.pop_ext_args(1);
-                self.text_state.history_enabled = args.first().copied().unwrap_or(1) != 0;
+                let args = self.pop_ext_args(3);
+                let &[voice, name, body] = args.as_slice() else { return ExtCallOutcome::Block };
+                self.push_history_text_record([0, body, name, voice], assets, nls);
                 ExtCallOutcome::Value(1)
             }
             21 => {
@@ -19458,6 +19467,36 @@ mod tests {
             assert_eq!(audio.channel_volume(handle).unwrap().raw(), 10000);
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn text_n_and_text_cat_display_without_duplicating_explicit_history() {
+        let (assets, points) = empty_core_assets(false);
+        let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
+        let first = vm.store_dynamic_string("Hello".into());
+        let next = vm.store_dynamic_string(" world".into());
+        for (index, body) in [(18, first), (19, next)] {
+            vm.stack.extend([0, body, 0, 0]);
+            vm.dispatch_extcall(2, index, &[], &assets, &points, None, None, None, None, None);
+            let expected = if index == 18 { "Hello" } else { "Hello world" };
+            assert_eq!(vm.adv_text_parts_for_render(&assets, Nls::ShiftJis).0, expected);
+            assert!(vm.text_state.visible);
+            assert!(vm.history_state.records.is_empty());
+        }
+    }
+
+    #[test]
+    fn set_history_freezes_body_name_and_voice_without_changing_display() {
+        let (assets, points) = empty_core_assets(false);
+        let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
+        let body = vm.store_dynamic_string("Line".into());
+        let name = vm.store_dynamic_string("Speaker".into());
+        let voice = vm.store_dynamic_string("voice.wav".into());
+        vm.stack.extend([body, name, voice]);
+        vm.dispatch_extcall(2, 20, &[], &assets, &points, None, None, None, None, None);
+        let text = vm.history_state.texts[0].as_ref().unwrap();
+        assert_eq!((&*text.body, &*text.name, &*text.voice), ("Line", "Speaker", "voice.wav"));
+        assert_eq!(vm.text_body_value(), 0);
     }
 
     #[test]
