@@ -8811,7 +8811,24 @@ impl ScriptRuntime {
                 false,
             ),
             4 => self.ext_sp_set_pos_ex(sprites),
-            5 | 13 => self.ext_sp_cls(sprites, task_system),
+            5 => self.ext_sp_cls(sprites, task_system),
+            13 => {
+                let args = self.pop_ext_args(3);
+                let &[slot, kind, duration] = args.as_slice() else { return ExtCallOutcome::Block };
+                let outgoing = if kind == 1 && duration > 0 && sprites.is_some() && slot >= 0 {
+                    self.game_sprites.remove(&slot)
+                } else { None };
+                self.stack.push(slot);
+                let mut sprites = sprites;
+                let result = self.ext_sp_cls(sprites.as_deref_mut(), task_system);
+                if let (Some(system), Some(old)) = (sprites, outgoing) {
+                    let transition = system.create_transition_handle();
+                    system.set_transition(transition, 1, None, Some(old), kind, self.pal_time_ms, duration as u32);
+                    self.game_sprite_transitions.insert(slot, transition);
+                    self.game_sprite_transition_sources.insert(slot, old);
+                }
+                result
+            }
             11 => self.ext_sp_cls_ex(sprites, task_system),
             6 => self.ext_sp_set_alpha(sprites),
             7 => self.ext_sp_set_priority_lane(),
@@ -8836,7 +8853,7 @@ impl ScriptRuntime {
             29 => self.ext_sp_get_dimension(sprites, true),
             30 => self.ext_sp_get_dimension(sprites, false),
             31 => self.ext_sp_surface_image(assets, nls, resource_manager, sprites),
-            32 => self.ext_sp_create(sprites),
+            32 => self.ext_sp_create(assets, nls, sprites),
             34 => self.ext_sp_set_anim_param(),
             35 => self.ext_sp_get_anim_param(),
             36 => self.ext_sp_get_scale(sprites),
@@ -10083,16 +10100,20 @@ impl ScriptRuntime {
         }
     }
 
-    fn ext_sp_create(&mut self, sprites: Option<&mut SpriteSystem>) -> ExtCallOutcome {
-        let args = self.pop_ext_args(1);
-        if args.is_empty() {
-            return ExtCallOutcome::Block;
-        }
-        let slot = args[0];
-        let Some(sprites) = sprites else {
-            return ExtCallOutcome::Value(0);
-        };
-        if let Some(old) = self.game_sprites.remove(&slot) {
+    fn ext_sp_create(&mut self, assets: &CoreAssets, nls: Nls, sprites: Option<&mut SpriteSystem>) -> ExtCallOutcome {
+        let args = self.pop_ext_args(6);
+        let &[slot, name, x, y, width, height] = args.as_slice() else { return ExtCallOutcome::Block };
+        let Some(sprites) = sprites else { return ExtCallOutcome::Value(0) };
+        let Some(size) = width.checked_mul(height).filter(|&size| {
+            width > 0 && height > 0 && size <= 4096 * 4096
+        }) else { return ExtCallOutcome::Value(0) };
+        let name = self.resolve_resource_string(name, assets, nls)
+            .filter(|name| !name.is_empty()).unwrap_or_else(|| format!("sp_create:{slot}"));
+        let Some(handle) = sprites.create_rgba_sprite(
+            width as u32, height as u32, vec![0; size as usize * 4], PalVec3::new(x, y, 0),
+            game_sprite_priority(slot, self.sprite_priority_cursor), name,
+        ) else { return ExtCallOutcome::Value(0) };
+        if let Some(old) = self.game_sprites.insert(slot, handle) {
             sprites.release(old);
         }
         self.game_sprite_placements.remove(&slot);
@@ -10101,22 +10122,6 @@ impl ScriptRuntime {
         self.game_sprite_child_offsets.remove(&slot);
         self.game_sprite_vis_clip_slots.remove(&slot);
         self.clear_pending_position_actions_for_slot(slot);
-        let surface_id = sprites.allocate_surface_id();
-        let pixels = vec![0u8; 4];
-        let surface = match SpriteSurface::rgba8(surface_id, 1, 1, 1, pixels) {
-            Ok(surface) => surface,
-            Err(err) => {
-                log::warn!("[trace-sprite] sp_create slot={slot} surface failed: {err}");
-                return ExtCallOutcome::Value(0);
-            }
-        };
-        sprites.insert_surface(surface);
-        let mut desc = SpriteDesc::new(SceneTextureId(surface_id.0), 1, 1);
-        desc.visible = false;
-        desc.base_priority = game_sprite_priority(slot, self.sprite_priority_cursor);
-        desc.source_name = format!("sp_create:{slot}");
-        let handle = sprites.create(desc);
-        self.game_sprites.insert(slot, handle);
         self.apply_pending_alpha_actions(sprites, slot, handle);
         log::debug!("[trace-sprite] sp_create slot={slot}");
         ExtCallOutcome::Value(1)
@@ -12410,25 +12415,15 @@ impl ScriptRuntime {
     }
 
     fn ext_sp_bitblt(&mut self, sprites: Option<&mut SpriteSystem>) -> ExtCallOutcome {
-        let args = self.pop_ext_args(5);
-        if args.len() < 5 {
-            return ExtCallOutcome::Block;
-        }
-        let dst_slot = args[0];
-        let src_slot = args[1];
-        let x = args[2];
-        let y = args[3];
-        if let Some(sprites) = sprites {
-            if let (Some(dst), Some(src)) = (
-                self.game_sprites.get(&dst_slot).copied(),
-                self.game_sprites.get(&src_slot).copied(),
-            ) {
-                if let Some(src_sprite) = sprites.get(src).cloned() {
-                    let right = x.saturating_add(src_sprite.cell_size.width as i32);
-                    let bottom = y.saturating_add(src_sprite.cell_size.height as i32);
-                    let _ = sprites.set_rect(dst, Some(PalRect::new(x, y, right, bottom)));
-                }
-            }
+        let args = self.pop_ext_args(9);
+        let &[dst, x, y, w, h, src, sx, sy, layer] = args.as_slice() else { return ExtCallOutcome::Block };
+        let Some(target) = sprites.and_then(|system| system.get_mut(*self.game_sprites.get(&dst)?))
+            else { return ExtCallOutcome::Value(0) };
+        if !(0..=8).contains(&layer) { return ExtCallOutcome::Value(0) }
+        if let Some(&source) = self.game_sprites.get(&src) {
+            target.blits.insert(layer, (source, [x, y, w, h, sx, sy]));
+        } else {
+            target.blits.remove(&layer);
         }
         ExtCallOutcome::Value(1)
     }
@@ -20323,6 +20318,54 @@ mod tests {
         assert!(runtime.save_state.thumbnail_sprites.is_empty());
         assert!(!runtime.effect_system.active());
         assert!(runtime.game_sprite_transitions.is_empty());
+    }
+
+    #[test]
+    fn canvas_uses_requested_position_and_dimensions() {
+        let (assets, _) = empty_core_assets(false);
+        let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
+        let mut sprites = SpriteSystem::new();
+        vm.stack.extend([7, 8, 4, 3, 0, 1]);
+        vm.ext_sp_create(&assets, Nls::ShiftJis, Some(&mut sprites));
+        let canvas = sprites.get(vm.game_sprites[&1]).unwrap();
+        assert_eq!((canvas.cell_size.width, canvas.cell_size.height), (8, 7));
+        assert_eq!((canvas.position.x, canvas.position.y), (3.0, 4.0));
+    }
+
+    #[test]
+    fn bitblt_follows_canvas_and_drops_released_source() {
+        let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
+        let mut sprites = SpriteSystem::new();
+        for slot in [1, 2] {
+            let handle = sprites.create_rgba_sprite(8, 8, vec![0; 256], PalVec3::default(), 0, "test").unwrap();
+            vm.game_sprites.insert(slot, handle);
+        }
+        vm.stack.extend([8, 2, 1, 2, 3, 4, 0, 1, 1]);
+        vm.ext_sp_bitblt(Some(&mut sprites));
+        sprites.set_pos(vm.game_sprites[&1], 10, 20, 0);
+        let commands = sprites.commands();
+        assert_eq!(commands.len(), 3);
+        let crate::scene::DrawCommand::Sprite(draw) = &commands[1] else { panic!() };
+        assert_eq!(draw.source_rect, [1, 2, 5, 5]);
+        assert_eq!((draw.dst.x, draw.dst.y), (11.0, 20.0));
+        sprites.release(vm.game_sprites[&2]);
+        assert_eq!(sprites.commands().len(), 1);
+    }
+
+    #[test]
+    fn clear_transition_retires_outgoing_sprite() {
+        let (assets, points) = empty_core_assets(false);
+        let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
+        let mut sprites = SpriteSystem::new();
+        let old = sprites.create_rgba_sprite(1, 1, vec![255; 4], PalVec3::default(), 0, "old").unwrap();
+        vm.game_sprites.insert(3, old);
+        vm.stack.extend([100, 1, 3]);
+        vm.dispatch_extcall(3, 13, &[], &assets, &points, None, Some(&mut sprites), None, None, None);
+        assert!(!vm.game_sprites.contains_key(&3));
+        assert!(sprites.get(old).is_some());
+        sprites.advance_transitions(100, false);
+        vm.release_retired_sprites(&mut sprites);
+        assert!(sprites.get(old).is_none());
     }
 
     #[test]
