@@ -9949,8 +9949,12 @@ impl ScriptRuntime {
             8 => self.ext_bgv_play(assets, nls, resource_manager, audio),
             9 => self.ext_bgv_stop(audio),
             10 => {
-                let args = self.pop_ext_args(1);
-                self.text_state.bgv_enabled = args.first().copied().unwrap_or(1) != 0;
+                let args = self.pop_ext_args(2);
+                let &[slot, enabled] = args.as_slice() else { return ExtCallOutcome::Block };
+                let Some(lane) = self.bgv_state.enabled.get_mut(slot as usize) else {
+                    return ExtCallOutcome::Value(0);
+                };
+                *lane = Some(enabled != 0);
                 ExtCallOutcome::Value(1)
             }
             11 => {
@@ -10082,7 +10086,15 @@ impl ScriptRuntime {
             24 => self.ext_voice_mute(audio),
             21 => self.ext_bgv_set_volume(audio),
             23 => {
-                self.pop_ext_args(1);
+                let args = self.pop_ext_args(2);
+                let &[slot, name] = args.as_slice() else { return ExtCallOutcome::Block };
+                let Some(name) = self.resolve_resource_string(name, assets, nls) else {
+                    return ExtCallOutcome::Value(0);
+                };
+                let Some(lane) = self.bgv_state.auto_volume_names.get_mut(slot as usize) else {
+                    return ExtCallOutcome::Value(0);
+                };
+                *lane = Some(name);
                 ExtCallOutcome::Value(1)
             }
             22 => {
@@ -10090,14 +10102,15 @@ impl ScriptRuntime {
                 ExtCallOutcome::Value(self.text_state.bgv_volume)
             }
             25 => {
-                self.pop_ext_args(2);
+                self.pop_ext_args(4);
                 ExtCallOutcome::Value(1)
             }
             26 => {
-                self.pop_ext_args(0);
+                self.pop_ext_args(1);
                 ExtCallOutcome::Value(1)
             }
             28 => self.dispatch_wait_ext(0),
+            29 if assets.extended_softpal => ExtCallOutcome::Value(0),
             29 => self.dispatch_wait_ext(1),
             30 => self.dispatch_wait_ext(2),
             31 => self.dispatch_wait_ext(3),
@@ -19497,6 +19510,28 @@ mod tests {
         let text = vm.history_state.texts[0].as_ref().unwrap();
         assert_eq!((&*text.body, &*text.name, &*text.voice), ("Line", "Speaker", "voice.wav"));
         assert_eq!(vm.text_body_value(), 0);
+    }
+
+    #[test]
+    fn bgv_auto_volume_copies_the_name_for_one_lane() {
+        let (assets, points) = empty_core_assets(false);
+        let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
+        let name = vm.store_dynamic_string("track".into());
+        vm.stack.extend([name, 2]);
+        vm.dispatch_extcall(13, 23, &[], &assets, &points, None, None, None, None, None);
+        vm.replace_dynamic_string(name, "changed".into());
+        assert_eq!(vm.bgv_state.auto_volume_names[2].as_deref(), Some("track"));
+        assert_eq!(vm.bgv_state.auto_volume_names[1], None);
+    }
+
+    #[test]
+    fn bgv_enable_is_lane_local() {
+        let (assets, points) = empty_core_assets(false);
+        let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
+        vm.stack.extend([0, 3]);
+        vm.dispatch_extcall(13, 10, &[], &assets, &points, None, None, None, None, None);
+        assert_eq!(vm.bgv_state.enabled[3], Some(false));
+        assert_eq!(vm.bgv_state.enabled[2], None);
     }
 
     #[test]
